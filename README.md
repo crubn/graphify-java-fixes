@@ -12,6 +12,7 @@ Bugs found in [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify
 | 1 | Java same-package type references bind by **file order** | 98 wrong `EXTRACTED` edges (reversed order), 27 even in sorted order. With the patch: **0**, and an identical graph in any order | [`java-scoped-type-fqn.patch`](patches/java-scoped-type-fqn.patch) |
 | 2 | `graphify update` on a Java file parks imports of **unchanged internal classes** on external stubs | 12 phantom nodes, 13 wrong edges until a full rebuild. With the patch: 0 phantom nodes, 1 edge (static-import residual) | [`java-incremental-context.patch`](patches/java-incremental-context.patch) |
 | 3 | #5903: retired OpenAI default, plus `temperature=0` sent to the gpt-6 reasoning-model replacement | Headless `openai` backend runs break on 2027-01-14 | [`5903-openai-default-model.patch`](patches/5903-openai-default-model.patch) |
+| 4 | Go: a file named after its type (`command.go`/`Command`) gets a different id after `graphify update` (variant of #5505) | the file node id flips between `command_go_command` and `command` on every update/full-build cycle (cobra: 11 edges) | no patch: design decision, see below |
 
 All three patches apply cleanly to `v8` @ `b2d70c5` (`git apply --check`), are independent of each other, and include regression tests that **fail on v8 and pass with the patch**. With each patch, the full suite (~13.4k tests) shows only the 11 `tests/test_skillgen.py` failures that already fail on clean v8.
 
@@ -64,6 +65,20 @@ Known residual: for `import static p.B.member;`, a full build adds a file-level 
 - `prs.py`: the separate `openai` entry in `_TRIAGE_MODEL_DEFAULTS` is removed, so triage honours `OPENAI_MODEL` / `GRAPHIFY_OPENAI_MODEL` and the id lives in one place.
 - Note: `gpt-5-mini` is not a safe replacement either; it shuts down on 2026-12-11.
 - Not verified with a live OpenAI key.
+
+## 4. Go file node id flips on incremental update (no patch)
+
+```sh
+printf 'module example.com/m\n\ngo 1.21\n' > go.mod
+printf 'package m\n\ntype Command struct{ Name string }\n' > command.go
+printf 'package m\n\nfunc NewRoot() *Command { return &Command{} }\n' > root.go
+graphify update .                       # file node: command_go_command
+echo '// edit' >> command.go && graphify update .   # file node: command
+```
+
+In a full build, every sibling that references `Command` mints a transient sourceless stub `command`, which collides with the file node id `command`. `_disambiguate_colliding_node_ids` then salts the source-backed file node too. The stubs are later rewired to the real type and never persisted, so an incremental run that extracts only `command.go` sees no collision. The `context_stub_ids` path (#5800) can't help: the stubs aren't stored, and it skips groups with a source-backed node.
+
+The fix is a design call: either a transient stub shouldn't salt a source-backed node (CONTRIBUTING #2; this changes existing ids once), or the stub ids get persisted for incremental runs. That's why this one is a report, not a patch.
 
 ---
 

@@ -36,7 +36,7 @@ Examples on v8:
 |---|---|---|
 | 2-file Java (`import app.util.B`) / A.java | 1 edge missing | identical |
 | gson / Gson.java | +12 phantom nodes, 13 edges differ | 0 phantom nodes, 1 edge differs (static-import residual) |
-| cobra / command.go | file node id `command` vs `command_go_command`, 11 edges differ | not addressed |
+| cobra / command.go | file node id `command` vs `command_go_command`, 11 edges differ | not patched (finding 4; 2-file repro in README) |
 | no-op `update` (all corpora) | identical | identical |
 
 ## Test suite
