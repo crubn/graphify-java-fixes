@@ -1,0 +1,212 @@
+diff --git a/graphify/llm.py b/graphify/llm.py
+index 6ded550..8e1b741 100644
+--- a/graphify/llm.py
++++ b/graphify/llm.py
+@@ -194,15 +194,17 @@ BACKENDS: dict[str, dict] = {
+         # model. GRAPHIFY_OPENAI_MODEL still wins over OPENAI_MODEL when both
+         # are set (via model_env_key).
+         "base_url": os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+-        "default_model": os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
++        # gpt-6-luna is OpenAI's named replacement for gpt-4.1-mini, which
++        # api.openai.com shuts down on 2027-01-14 (#5903).
++        "default_model": os.environ.get("OPENAI_MODEL", "gpt-6-luna"),
+         "env_key": "OPENAI_API_KEY",
+         "model_env_key": "GRAPHIFY_OPENAI_MODEL",
+         "max_tokens": 16384,
+-        "pricing": {"input": 0.40, "output": 1.60},  # USD per 1M tokens
+-        # Default (gpt-4.1-mini) accepts temperature=0. Reasoning models
+-        # (o1/o3/o4/gpt-5) reject any explicit temperature and have it omitted
+-        # automatically by _resolve_temperature; GRAPHIFY_LLM_TEMPERATURE
+-        # overrides either way (#1191).
++        "pricing": {"input": 0.10, "output": 0.50},  # USD per 1M tokens (gpt-6-luna)
++        # The default (gpt-6-luna) is a reasoning model, like o1/o3/o4 and
++        # gpt-5+, so _resolve_temperature omits the explicit temperature for it;
++        # non-reasoning models set via OPENAI_MODEL still get temperature=0.
++        # GRAPHIFY_LLM_TEMPERATURE overrides either way (#1191).
+         "temperature": 0,
+         "vision": True,
+     },
+@@ -398,8 +400,8 @@ def _provider_extra_headers(raw: object, name: str = "") -> dict[str, str] | Non
+ # Model-name fragments for OpenAI-compatible "reasoning" models that reject an
+ # explicit temperature: the API returns 400 "Unsupported value: 'temperature'
+ # does not support 0 with this model. Only the default (1) value is supported."
+-# Covers the o1/o3/o4 reasoning series and the gpt-5 family, which share the
+-# same restriction. Matched case-insensitively against the resolved model id
++# Covers the o1/o3/o4 reasoning series and the gpt-5 and later families
++# (gpt-5, gpt-6-luna, ...), which share the same restriction. Matched case-insensitively against the resolved model id
+ # (issue #1191).
+ _FIXED_TEMPERATURE_MODEL_MARKERS = ("o1", "o1-", "o3", "o3-", "o4", "o4-", "gpt-5")
+ 
+@@ -414,7 +416,11 @@ def _model_requires_default_temperature(model: str) -> bool:
+     m = (model or "").lower()
+     # Strip a leading "openai/" or provider prefix some gateways prepend.
+     base = m.rsplit("/", 1)[-1]
+-    if base.startswith("gpt-5"):
++    # gpt-5 and every later generation (gpt-6-luna, gpt-6.2-sol, ...) are
++    # reasoning models. Omitting temperature is always accepted, so erring
++    # toward omission cannot cause a 400 (#5903).
++    gen = re.match(r"gpt-(\d+)", base)
++    if gen and int(gen.group(1)) >= 5:
+         return True
+     # o1 / o3 / o4 family: bare ("o1") or versioned ("o3-mini", "o1-preview").
+     for fam in ("o1", "o3", "o4"):
+diff --git a/graphify/prs.py b/graphify/prs.py
+index b80a36e..f56b96a 100644
+--- a/graphify/prs.py
++++ b/graphify/prs.py
+@@ -655,11 +655,13 @@ def render_pr_detail(pr: PRInfo, repo: str | None = None) -> None:
+ 
+ # ── Triage (multi-backend) ────────────────────────────────────────────────────
+ 
+-# Best model per backend for reasoning tasks (different from extraction defaults)
++# Best model per backend for reasoning tasks (different from extraction defaults).
++# "openai" is deliberately absent: it falls through to _default_model_for_backend,
++# so OPENAI_MODEL / GRAPHIFY_OPENAI_MODEL and the shipped default apply to triage
++# too instead of a second hard-coded copy of the id (#5903).
+ _TRIAGE_MODEL_DEFAULTS: dict[str, str] = {
+     "claude": "claude-opus-4-7",
+     "kimi":   "kimi-k2.6",
+-    "openai": "gpt-4.1-mini",
+     "gemini": "gemini-3-flash-preview",
+ }
+ 
+diff --git a/tests/test_llm_backends.py b/tests/test_llm_backends.py
+index 038c62d..4b98306 100644
+--- a/tests/test_llm_backends.py
++++ b/tests/test_llm_backends.py
+@@ -1520,7 +1520,9 @@ def test_estimate_cost_azure_no_keyerror():
+ 
+ @pytest.mark.parametrize(
+     "model",
+-    ["o1", "o1-preview", "o1-mini", "o3", "o3-mini", "o4-mini", "gpt-5", "gpt-5-mini", "openai/o3-mini"],
++    ["o1", "o1-preview", "o1-mini", "o3", "o3-mini", "o4-mini", "gpt-5", "gpt-5-mini", "openai/o3-mini",
++     # gpt-6 generation (#5903): the shipped openai default is gpt-6-luna.
++     "gpt-6-luna", "gpt-6.2-sol", "gpt-5.6-terra", "openai/gpt-6-luna", "GPT-6-Luna"],
+ )
+ def test_model_requires_default_temperature_true_for_reasoning_models(model):
+     assert llm._model_requires_default_temperature(model) is True
+@@ -1528,7 +1530,8 @@ def test_model_requires_default_temperature_true_for_reasoning_models(model):
+ 
+ @pytest.mark.parametrize(
+     "model",
+-    ["gpt-4.1-mini", "gpt-4o", "gpt-4.1", "kimi-k2.6", "deepseek-v4-flash", "", "o1x", "go3"],
++    ["gpt-4.1-mini", "gpt-4o", "gpt-4.1", "gpt-4o-mini", "gpt-3.5-turbo", "kimi-k2.6",
++     "deepseek-v4-flash", "", "o1x", "go3", "my-gpt-6-finetune"],
+ )
+ def test_model_requires_default_temperature_false_for_normal_models(model):
+     assert llm._model_requires_default_temperature(model) is False
+@@ -1545,6 +1548,17 @@ def test_resolve_temperature_omitted_for_reasoning_model(monkeypatch):
+     assert llm._resolve_temperature(0, "gpt-5") is None
+ 
+ 
++def test_resolve_temperature_omitted_for_openai_default_model(monkeypatch):
++    # #5903: the shipped openai default must not get temperature=0 if it is a
++    # reasoning model. Before the fix only "gpt-5*" was recognised, so the
++    # gpt-6 generation would have been sent temperature=0.
++    monkeypatch.delenv("GRAPHIFY_LLM_TEMPERATURE", raising=False)
++    default = llm.BACKENDS["openai"]["default_model"]
++    if llm._model_requires_default_temperature(default):
++        assert llm._resolve_temperature(0, default) is None
++    assert llm._resolve_temperature(0, "gpt-6-luna") is None
++
++
+ def test_resolve_temperature_env_var_numeric_overrides(monkeypatch):
+     monkeypatch.setenv("GRAPHIFY_LLM_TEMPERATURE", "0.7")
+     assert llm._resolve_temperature(0, "gpt-4.1-mini") == 0.7
+@@ -1585,7 +1599,9 @@ def test_openai_compat_omits_temperature_for_o3_model(tmp_path, monkeypatch):
+ def test_openai_compat_sends_temperature_for_normal_model(tmp_path, monkeypatch):
+     _clear_backend_env(monkeypatch)
+     monkeypatch.delenv("GRAPHIFY_LLM_TEMPERATURE", raising=False)
+-    monkeypatch.delenv("GRAPHIFY_OPENAI_MODEL", raising=False)
++    # A non-reasoning model named explicitly: the shipped default (gpt-6-luna,
++    # #5903) is a reasoning model and correctly gets no temperature.
++    monkeypatch.setenv("GRAPHIFY_OPENAI_MODEL", "gpt-4.1-mini")
+     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+     captured = _install_capturing_openai(monkeypatch)
+     (tmp_path / "f.py").write_text("x = 1\n")
+@@ -1595,6 +1611,21 @@ def test_openai_compat_sends_temperature_for_normal_model(tmp_path, monkeypatch)
+     assert captured.get("temperature") == 0, "normal models keep the deterministic default"
+ 
+ 
++def test_openai_compat_omits_temperature_for_default_model(tmp_path, monkeypatch):
++    # #5903: with no model named, the request must not carry temperature=0 for
++    # the reasoning-model default (the API rejects it with HTTP 400).
++    _clear_backend_env(monkeypatch)
++    monkeypatch.delenv("GRAPHIFY_LLM_TEMPERATURE", raising=False)
++    monkeypatch.delenv("GRAPHIFY_OPENAI_MODEL", raising=False)
++    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
++    captured = _install_capturing_openai(monkeypatch)
++    (tmp_path / "f.py").write_text("x = 1\n")
++
++    llm.extract_files_direct([tmp_path / "f.py"], backend="openai", root=tmp_path)
++
++    assert "temperature" not in captured or captured["temperature"] is None
++
++
+ def test_openai_compat_env_var_temperature_applied(tmp_path, monkeypatch):
+     _clear_backend_env(monkeypatch)
+     monkeypatch.setenv("GRAPHIFY_LLM_TEMPERATURE", "0.3")
+diff --git a/tests/test_openai_custom_endpoint.py b/tests/test_openai_custom_endpoint.py
+index 90b3695..770696e 100644
+--- a/tests/test_openai_custom_endpoint.py
++++ b/tests/test_openai_custom_endpoint.py
+@@ -15,7 +15,7 @@ def test_openai_defaults_without_env(monkeypatch):
+     reloaded = importlib.reload(llm)
+     try:
+         assert reloaded.BACKENDS["openai"]["base_url"] == "https://api.openai.com/v1"
+-        assert reloaded.BACKENDS["openai"]["default_model"] == "gpt-4.1-mini"
++        assert reloaded.BACKENDS["openai"]["default_model"] == "gpt-6-luna"
+     finally:
+         monkeypatch.undo()
+         importlib.reload(llm)
+diff --git a/tests/test_prs_triage_model.py b/tests/test_prs_triage_model.py
+new file mode 100644
+index 0000000..7e71ef7
+--- /dev/null
++++ b/tests/test_prs_triage_model.py
+@@ -0,0 +1,45 @@
++"""Triage model resolution for the openai backend (#5903).
++
++`graphify prs --triage` used to read the openai model from its own hard-coded
++table, so OPENAI_MODEL / GRAPHIFY_OPENAI_MODEL did not reach it and the
++shipped id lived in two places.
++"""
++
++from graphify import llm, prs
++
++_KEYS = (
++    "GRAPHIFY_TRIAGE_BACKEND", "GRAPHIFY_TRIAGE_MODEL", "GRAPHIFY_OPENAI_MODEL",
++    "ANTHROPIC_API_KEY", "MOONSHOT_API_KEY", "KIMI_API_KEY", "GEMINI_API_KEY",
++    "GOOGLE_API_KEY", "OPENAI_API_KEY",
++)
++
++
++def _clean(monkeypatch):
++    for k in _KEYS:
++        monkeypatch.delenv(k, raising=False)
++
++
++def test_triage_openai_honours_graphify_openai_model(monkeypatch):
++    _clean(monkeypatch)
++    monkeypatch.setenv("GRAPHIFY_TRIAGE_BACKEND", "openai")
++    monkeypatch.setenv("GRAPHIFY_OPENAI_MODEL", "my-openai-model")
++    assert prs._resolve_triage_backend() == ("openai", "my-openai-model")
++
++
++def test_triage_openai_default_matches_extraction_default(monkeypatch):
++    _clean(monkeypatch)
++    monkeypatch.setenv("GRAPHIFY_TRIAGE_BACKEND", "openai")
++    assert prs._resolve_triage_backend() == (
++        "openai", llm.BACKENDS["openai"]["default_model"])
++
++
++def test_triage_model_env_still_wins(monkeypatch):
++    _clean(monkeypatch)
++    monkeypatch.setenv("GRAPHIFY_TRIAGE_BACKEND", "openai")
++    monkeypatch.setenv("GRAPHIFY_OPENAI_MODEL", "my-openai-model")
++    monkeypatch.setenv("GRAPHIFY_TRIAGE_MODEL", "triage-model")
++    assert prs._resolve_triage_backend() == ("openai", "triage-model")
++
++
++def test_triage_table_has_no_separate_openai_id():
++    assert "openai" not in prs._TRIAGE_MODEL_DEFAULTS
