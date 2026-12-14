@@ -9,9 +9,9 @@ Bugs found in [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify
 
 | # | Bug | Impact (google/gson, 5.2k nodes) | Patch |
 |---|---|---|---|
-| 1 | Java same-package type references bind by **file order** | 98 wrong `EXTRACTED` edges (reversed order), 27 even in sorted order. With the patch: **0**, and an identical graph in any order | [`java-scoped-type-fqn.patch`](patches/java-scoped-type-fqn.patch) |
+| 1 | Java same-package type references bind by **file order** | 98 wrong `EXTRACTED` edges (reversed order), 27 even in sorted order. With the patch: **0**, and an identical graph in any order | **Merged:** [#5998](https://github.com/Graphify-Labs/graphify/pull/5998), shipped in 0.9.130 |
 | 2 | `graphify update` on a Java file parks imports of **unchanged internal classes** on external stubs | 12 phantom nodes, 13 wrong edges until a full rebuild. With the patch: 0 phantom nodes, 1 edge (static-import residual) | [`java-incremental-context.patch`](patches/java-incremental-context.patch) |
-| 3 | #5903: retired OpenAI default, plus `temperature=0` sent to the gpt-6 reasoning-model replacement | Headless `openai` backend runs break on 2027-01-14 | [`5903-openai-default-model.patch`](patches/5903-openai-default-model.patch) |
+| 3 | #5903: retired OpenAI default, plus `temperature=0` sent to the gpt-6 reasoning-model replacement | Headless `openai` backend runs break on 2027-01-14 | [`5903-openai-default-model.patch`](patches/5903-openai-default-model.patch) (the default-model part overlaps open PR #5954; the `temperature` part does not) |
 | 4 | Go: a file named after its type (`command.go`/`Command`) gets a different id after `graphify update` (variant of #5505) | the file node id flips between `command_go_command` and `command` on every update/full-build cycle (cobra: 11 edges) | no patch: design decision, see below |
 
 All three patches apply cleanly to `v8` @ `b2d70c5` (`git apply --check`), are independent of each other, and include regression tests that **fail on v8 and pass with the patch**. With each patch, the full suite (~13.4k tests) shows only the 11 `tests/test_skillgen.py` failures that already fail on clean v8.
